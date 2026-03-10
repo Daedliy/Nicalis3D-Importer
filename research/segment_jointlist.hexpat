@@ -1,8 +1,7 @@
 //Jointlist Segment
 
 struct jointdata{
-    char jointname[40];
-    u32 jointmagic;
+    char jointname[44];
     u32 unknown[5];
     float unknownfloat[16];
     u32 jointparent;
