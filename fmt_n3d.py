@@ -45,11 +45,13 @@ MESH_PROP_MAGIC = 32857 #or just call it static mesh for simplicity
 MESH_PROP_STRIDE = 0x24
 MESH_ACTOR_MAGIC = 33881 #and this skeletal mesh to sound like a nerd
 MESH_ACTOR_STRIDE = 0x28
+MESH_SUBMESH_STRIDE = 0x24
 
 TEXTURE_PIXELFORMAT_BGR565 = 4
 TEXTURE_PIXELFORMAT_ABGR4444 = 2
 
 # --- objects --- #
+
 class N3DHeader():
   def __init__(self,bitstream):
     print(" * Reading Header... * ")
@@ -126,15 +128,13 @@ class PropNode(N3DSegment):
     self.meshIDListCount = bsMdlData.readUInt()#TODO normally reads as 1, dont know of other values.
     self.meshIDListOffset = bsMdlData.readUInt()#Offset relative to start of this segment.
     
-  def meshList(self,bsMdlData):
-    meshIDList = []
+  def getProp(self,bsMdlHeader,bsMdlData,header):
     bsMdlData.seek(self.offset + self.meshIDListOffset)
     for _ in range(self.meshIDListCount):
       meshID = bsMdlData.readUInt()
-      print("Propnode listed mesh of id:",meshID)
-      meshIDList.append(meshID)
-    else:
-      return meshIDList
+      if header.setOffset(bsMdlHeader,meshID) == 1:
+        mesh = Mesh(bsMdlHeader,bsMdlData)
+        mesh.getNoeMesh(bsMdlData)
     
   def getRigidBone(self,jointList):#TODO change this later.
     rapi.rpgSetTransform(self.matrix)
@@ -149,18 +149,24 @@ class Mesh(N3DSegment):
     
     self.name = uInitString(bsMdlData,256)
     print("Reading mesh",self.name)
-    self.unknownFloat1,self.unknownFloat2,self.unknownFloat3 = [bsMdlData.readFloat() for _ in range(3)] #Bounding box?
-    self.unknownFloat4,self.unknownFloat5,self.unknownFloat6 = [bsMdlData.readFloat() for _ in range(3)] #Bounding box?
-    self.unknownFloat7 = bsMdlData.readFloat() #Bounding box?
-    self.typeMagic = bsMdlData.readUInt()#Either Prop or Actor
-    self.submeshCount = bsMdlData.readUInt()
-    self.vertexCount = bsMdlData.readUInt()
-    self.indexCount = bsMdlData.readUInt()
-    self.submeshOffset = bsMdlData.readUInt()
-    self.indexOffset = bsMdlData.readUInt()
-    self.vertexOffset = bsMdlData.readUInt()
-    self.unknownValue1,self.unknownValue2 = [bsMdlData.readUInt() for _ in range(2)] #Normally reads 0, could be a offset
-    self.unknownValue3,self.unknownValue4 = [bsMdlData.readUInt() for _ in range(2)] #Normally reads 0, could be a offset
+    self.unknownFloat     = bsMdlData.readFloat()#Bounding box?
+    self.unknownFloat2    = bsMdlData.readFloat()#Bounding box?
+    self.unknownFloat3    = bsMdlData.readFloat()#Bounding box?
+    self.unknownFloat4    = bsMdlData.readFloat()#Bounding box?
+    self.unknownFloat5    = bsMdlData.readFloat()#Bounding box?
+    self.unknownFloat6    = bsMdlData.readFloat()#Bounding box?
+    self.unknownFloat7    = bsMdlData.readFloat()#Bounding box?
+    self.typeMagic        = bsMdlData.readUInt()#Either Prop or Actor
+    self.submeshCount     = bsMdlData.readUInt()
+    self.vertexCount      = bsMdlData.readUInt()
+    self.indexCount       = bsMdlData.readUInt()
+    self.submeshOffset    = bsMdlData.readUInt()
+    self.indexOffset      = bsMdlData.readUInt()
+    self.vertexOffset     = bsMdlData.readUInt()
+    self.unknownValue1    = bsMdlData.readUInt()
+    self.unknownValue2    = bsMdlData.readUInt()#Normally reads 0, could be a offset
+    self.unknownValue3    = bsMdlData.readUInt()
+    self.unknownValue4    = bsMdlData.readUInt()#Normally reads 0, could be a offset
     self.actorBlockOffset = bsMdlData.readUInt()#Is 0 unless mesh is actor type
     
     if self.typeMagic == MESH_PROP_MAGIC:
@@ -170,36 +176,57 @@ class Mesh(N3DSegment):
       self.type = 'ACTOR'
       self.dataStride = MESH_ACTOR_STRIDE
       
-  def getSubMesh(self,bsMdlData):
-    bsMdlData.seek(self.offset+self.submeshOffset)
+    bsMdlData.seek(self.offset + self.vertexOffset)
+    self.vertexBuffer = bsMdlData.readBytes(self.vertexCount * self.dataStride)
+      
+  def getSubMesh(self,bsMdlData,index):
+    
+    bsMdlData.seek(self.offset + self.submeshOffset + MESH_SUBMESH_STRIDE* index)
     self.bboxMin = NoeVec3.fromBytes(bsMdlData.readBytes(0x0C))#TODO investigate a way to visualize.
     self.bboxMax = NoeVec3.fromBytes(bsMdlData.readBytes(0x0C))#TODO investigate a way to visualize.
     self.subMeshFaceCount = bsMdlData.readUInt()
     self.subMeshFaceOffset = bsMdlData.readUInt()
     self.materialID = bsMdlData.readUInt()
     
-  def getRigidWeights(self,jointList):#TODO change this later.
-    #Fake weights for rigid skinning.
+  def getActorData(self,bsMdlData):
+    bsMdlData.seek(self.offset + self.actorBlockOffset)
+    self.unknownCount = bsMdlData.readUInt() #very unsure but it has not failed yet
+    self.boneWeightCount = bsMdlData.readUInt()
+    self.unknownOffset1 = bsMdlData.readUInt()#very unsure but it has not failed yet
+    self.boneWeightOffset1 = bsMdlData.readUInt()#very unsure but it has not failed yet
+    
+    bsMdlData.seek(self.offset + self.actorBlockOffset + self.unknownOffset1)
+    self.unknownListOffset2 = bsMdlData.readUInt()#very unsure but it has not failed yet
+    bsMdlData.seek(self.offset + self.actorBlockOffset + self.boneWeightOffset1)#whyy
+    self.boneWeightOffset2 = bsMdlData.readUInt()#very unsure but it has not failed yet
+    bsMdlData.seek(self.offset + self.boneWeightOffset2)
+    self.boneWeightBuffer = bsMdlData.readBytes(self.boneWeightCount)
+    
+  def getRigidWeights(self,jointList):#Fake weights for rigid skinning.
+    if len(jointList) > 0 :
       self.boneIndexBuffer = bytearray([len(jointList)-1]*self.vertexCount) 
       self.boneWeightBuffer = bytearray([1]*self.vertexCount)
       rapi.rpgBindBoneIndexBuffer(self.boneIndexBuffer, noesis.RPGEODATA_UBYTE, 1, 1)
       rapi.rpgBindBoneWeightBuffer(self.boneWeightBuffer, noesis.RPGEODATA_UBYTE, 1, 1)
+    else:
+      pass
       
-  def getActorData(self,bsMdlData):
-    if self.actorBlockOffset == 0:
-      print("This mesh has no actor data block.")
-      return
-    bsMdlData.seek(self.offset + self.actorBlockOffset)
-    self.unknownListCount = bsMdlData.readUInt() #very unsure but it has not failed yet
-    self.boneWeightListCount = bsMdlData.readUInt()
-    self.unknownListOffset1 = bsMdlData.readUInt()#very unsure but it has not failed yet
-    self.boneWeightListOffset1 = bsMdlData.readUInt()#very unsure but it has not failed yet
+  def getNoeMesh(self,bsMdlData):
+     rapi.rpgClearBufferBinds()
+     rapi.rpgBindPositionBufferOfs(self.vertexBuffer, noesis.RPGEODATA_FLOAT, self.dataStride,0)#Verts
+     rapi.rpgBindColorBufferOfs(self.vertexBuffer, noesis.RPGEODATA_UBYTE, self.dataStride,0x0C,4)#Vertexcolors
+     rapi.rpgBindNormalBufferOfs(self.vertexBuffer, noesis.RPGEODATA_FLOAT, self.dataStride,0x10)#Normals
+     rapi.rpgBindUV1BufferOfs(self.vertexBuffer, noesis.RPGEODATA_FLOAT, self.dataStride,0x1C)#UVs
+     if self.type == 'ACTOR':
+       rapi.rpgBindBoneIndexBufferOfs(self.boneWeightBuffer, noesis.RPGEODATA_UBYTE, self.dataStride,0x24, 0x1)
     
-    bsMdlData.seek(self.offset + self.actorBlockOffset + self.unknownListOffset1)
-    self.unknownListOffset2 = bsMdlData.readUInt()#very unsure but it has not failed yet
-    bsMdlData.seek(self.offset + self.actorBlockOffset + self.boneWeightListOffset1)#whyy
-    self.boneweightListOffset2 = bsMdlData.readUInt()#very unsure but it has not failed yet
-    
+     for index in range(self.submeshCount):
+       submesh = self.getSubMesh(bsMdlData,index)
+       bsMdlData.seek (self.offset + self.indexOffset + self.subMeshFaceOffset*2)
+       self.indexBuffer = bsMdlData.readBytes(self.subMeshFaceCount*2)
+       rapi.rpgCommitTriangles(self.indexBuffer,noesis.RPGEODATA_USHORT, self.subMeshFaceCount,noesis.RPGEO_TRIANGLE)
+      
+
 class Material(N3DSegment):
   def __init__(self, bsMdlHeader, bsMdlData):
     super().__init__(bsMdlHeader, bsMdlData)
@@ -274,7 +301,7 @@ class N3DBone():
   def printUnknownValues(self):
       print("Bone unknown values:",self.unknownValue1,self.unknownValue2,self.unknownValue3,self.unknownValue4,self.unknownValue5)
 
-# --- utility --- #
+# --- functions --- #
 
 def uInitString(bitstream,bufferSize): #advance pointer through 0 terminated strings of determined length
   readString = bitstream.readString()
@@ -344,8 +371,8 @@ def getBitStreams(data):
     
   return mdlHeaderBitStream,mdlDataBitStream,animHeaderBitStream,animDataBitStream,matAnimBitStream,camFileBitStream
     
-def parseSegments(data, mdlList):
-  meshList = []
+def parseSegments(data, modelList):
+  textureList,materialList,boneList,animationList = [],[],[],[]
   bsMdlHeader,bsMdlData,bsAnimHeader,bsAnimData,bsMatAnim,bsCam = getBitStreams(data)
   header = N3DHeader(bsMdlHeader)
   header.setOffset(bsMdlHeader,LEVEL_DESCRIPTOR_ID)
@@ -355,24 +382,22 @@ def parseSegments(data, mdlList):
   for propnodeid in leveldesc.getIDTypeList(bsMdlData,'PROPNODE1'):
     if header.setOffset(bsMdlHeader,propnodeid) == 1:
       propnode = PropNode(bsMdlHeader,bsMdlData)
-      for meshid in propnode.meshList(bsMdlData):
-        if header.setOffset(bsMdlHeader,meshid) == 1:
-          mesh = Mesh(bsMdlHeader,bsMdlData)
-          mesh.getSubMesh(bsMdlData)
-          if header.setOffset(bsMdlHeader,mesh.materialID) == 1:
-            material = Material(bsMdlHeader,bsMdlData)
-            if header.setOffset(bsMdlHeader,material.textureID) == 1:
-              texture = Texture(bsMdlHeader,bsMdlData)
-        else: print("Mesh of ID:",meshid,"not listed in header, investigate.")
+      propnode.getProp(bsMdlHeader,bsMdlData,header)
+          #if header.setOffset(bsMdlHeader,mesh.materialID) == 1:
+            #material = Material(bsMdlHeader,bsMdlData)
+            #if header.setOffset(bsMdlHeader,material.textureID) == 1:
+              #texture = Texture(bsMdlHeader,bsMdlData)
+              #Seems like we have everything, now we start plugging it to noesis.
+              
+
+              
+        #else: print("Mesh of ID:",meshid,"not listed in header, investigate.")
     else: print("Propnode of ID:",propnodeid,"not listed in header, investigate.")
       
-      
-  constructModel(mdlList)
+  constructModel(modelList,textureList,materialList,boneList,animationList)
   return 1
 
-def constructModel(mdlList):
-  textureList,materialList,boneList,animationList = [],[],[],[]
-    # TODO move this last part to when model is fully constructed
+def constructModel(modelList,textureList,materialList,boneList,animationList):
   try:
     mdl = rapi.rpgConstructModel()
   except:
@@ -380,6 +405,6 @@ def constructModel(mdlList):
   mdl.setBones(boneList)
   mdl.setModelMaterials(NoeModelMaterials(textureList, materialList))
   mdl.setAnims(animationList)
-  mdlList.append(mdl)
+  modelList.append(mdl)
 
-  return mdlList
+  return modelList
